@@ -24,7 +24,7 @@ class PettingZooVectorEnv(gymnasium.vector.VectorEnv):
     steps is logged). Each dummy step is an episode of its own, with `discard` at its (only, terminal) step.
     SB3 still learns from these steps: being truncated, their values bootstrap from the empty observation itself,
     which keeps them uninformative, but they take up batch samples. The async agent drops them before training with
-    the algorithm parameter `drop_discarded_episodes=True` (async-gym-agents >= 0.6).
+    the algorithm parameter `drop_discarded_episodes=True`.
 
     Agents which restart on their own while the other agents continue: see `AutoResetSB3VecEnvWrapper`.
     Replaces supersuit's `MarkovVectorEnv`, whose `black_death` option does not support leaving agents.
