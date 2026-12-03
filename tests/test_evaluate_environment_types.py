@@ -1,5 +1,8 @@
 """Agent.evaluate on every supported environment type, with features extractor preprocessing and metric logging."""
 
+import os
+from functools import partial
+
 import numpy as np
 import pettingzoo
 import pettingzoo.utils
@@ -7,7 +10,7 @@ import pytest
 from gymnasium import spaces
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-from rl_framework.util import FeaturesExtractor
+from rl_framework.util import EnvironmentProcess, FeaturesExtractor
 from tests.toys import (
     ConstantActionAgent,
     RecordingConnector,
@@ -149,3 +152,54 @@ def test_evaluation_episode_rewards_are_logged_to_the_connector():
     logged = connector.value_sequences_to_log["Evaluation - Episode reward"]
     assert logged
     assert all(value == 5.0 for _, value in logged)
+
+
+# --- Environment factories in processes of their own (use_mp) ---------------------------------------------------
+
+
+class ProcessCheckingToy(Toy):
+    """Reward 1 per step only when stepped outside the process which created the factory."""
+
+    def __init__(self, factory_process_id: int):
+        super().__init__()
+        self.factory_process_id = factory_process_id
+
+    def step(self, action):
+        observation, _, terminated, truncated, info = super().step(action)
+        return observation, float(os.getpid() != self.factory_process_id), terminated, truncated, info
+
+
+def process_checking_toys(count: int, factory_process_id: int):
+    return [ProcessCheckingToy(factory_process_id) for _ in range(count)]
+
+
+def failing_factory():
+    raise ValueError("no game")
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        partial(ProcessCheckingToy, os.getpid()),
+        partial(process_checking_toys, 2, os.getpid()),
+    ],
+    ids=["gym-env", "list-of-gym-envs"],
+)
+def test_use_mp_steps_the_environments_of_factories_in_processes_of_their_own(factory):
+    mean_reward, std_reward = evaluate([(Toy(), factory), (Toy(), factory)], use_mp=True)
+    assert (mean_reward, std_reward) == (5.0, 0.0)
+
+
+def test_environment_process_reports_the_failure_of_its_environment():
+    with pytest.raises(RuntimeError, match="no game"):
+        EnvironmentProcess(failing_factory)
+
+
+def test_environment_process_ends_when_closed():
+    environment = EnvironmentProcess(partial(process_checking_toys, 2, os.getpid()))
+
+    assert environment.num_envs == 2
+    assert environment.get_attr("episode_length") == [5, 5]
+    environment.close()
+
+    assert not environment.process.is_alive()

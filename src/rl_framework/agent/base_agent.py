@@ -14,6 +14,7 @@ from rl_framework.util import (
     Connector,
     DummyConnector,
     Environment,
+    EnvironmentProcess,
     FeaturesExtractor,
     MetricAggregator,
     wrap_environment_with_features_extractor_preprocessor,
@@ -55,6 +56,7 @@ class Agent(ABC):
         logging_frequency: int = 10,
         deterministic: bool = False,
         close_environments: bool = True,
+        use_mp: bool = False,
     ) -> Tuple[float, float]:
         """
         Evaluate the agent for ``n_eval_episodes`` episodes and returns average reward and std of reward.
@@ -76,6 +78,9 @@ class Agent(ABC):
             deterministic (bool): Whether the agents' actions should be determined in a deterministic or stochastic way.
             close_environments (bool): Whether the given environments are closed after the evaluation (default).
                 Environments created from environment factories are always closed.
+            use_mp (bool): Whether the environments of each environment factory are created, stepped and closed in a
+                process of their own (EnvironmentProcess, spawned: the factory functions must be picklable), as
+                multiprocessing collectors run them, instead of all in the evaluating process.
         """
         if n_eval_episodes < 1:
             raise ValueError(f"n_eval_episodes must be at least 1, got {n_eval_episodes}.")
@@ -218,6 +223,9 @@ class Agent(ABC):
                     factory_episodes = split_evenly(n_eval_episodes, len(evaluation_environments))
                     for (_, env_func), n_factory_episodes in zip(evaluation_environments, factory_episodes):
                         if n_factory_episodes == 0:
+                            continue
+                        if use_mp:
+                            environments_from_callable.append(EnvironmentProcess(env_func))
                             continue
                         instantiated_environment = env_func()
                         if isinstance(instantiated_environment, list):
