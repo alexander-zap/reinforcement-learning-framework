@@ -1,13 +1,16 @@
 """Agent.evaluate on gym/VecEnv environments: episode quota and evaluation metric logging."""
 
+from functools import partial
+
 import gymnasium as gym
 import numpy as np
 import pytest
 from gymnasium import spaces
 from stable_baselines3.common.vec_env import DummyVecEnv
 
+from rl_framework.agent import base_agent
 from rl_framework.agent.base_agent import Agent
-from rl_framework.util import DummyConnector
+from rl_framework.util import DummyConnector, EnvironmentProcess
 
 
 class CountingEnv(gym.Env):
@@ -101,7 +104,7 @@ class FixedLengthEnv(gym.Env):
     [
         lambda: [FixedLengthEnv(1), FixedLengthEnv(5)],
         lambda: [DummyVecEnv([lambda: FixedLengthEnv(1)]), DummyVecEnv([lambda: FixedLengthEnv(5)])],
-        lambda: [(FixedLengthEnv(1), lambda: FixedLengthEnv(1)), (FixedLengthEnv(5), lambda: FixedLengthEnv(5))],
+        lambda: [(FixedLengthEnv(1), partial(FixedLengthEnv, 1)), (FixedLengthEnv(5), partial(FixedLengthEnv, 5))],
     ],
     ids=["gym-envs", "vec-envs", "environment-factories"],
 )
@@ -111,14 +114,15 @@ def test_environments_with_short_episodes_are_not_over_represented(make_environm
     assert (mean_reward, std_reward) == (3.0, 2.0)  # 2 episodes of return 1 and 2 of return 5
 
 
-def test_factories_without_episodes_to_contribute_are_not_instantiated():
+def test_factories_without_episodes_to_contribute_are_not_instantiated(monkeypatch):
     created = []
 
-    def factory():
+    def recording_environment_process(environment_function):
         created.append(1)
-        return CountingEnv()
+        return EnvironmentProcess(environment_function)
 
-    evaluate([(CountingEnv(), factory) for _ in range(5)], n_eval_episodes=2)
+    monkeypatch.setattr(base_agent, "EnvironmentProcess", recording_environment_process)
+    evaluate([(CountingEnv(), CountingEnv) for _ in range(5)], n_eval_episodes=2)
 
     assert len(created) == 2
 

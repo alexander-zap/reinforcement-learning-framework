@@ -56,7 +56,6 @@ class Agent(ABC):
         logging_frequency: int = 10,
         deterministic: bool = False,
         close_environments: bool = True,
-        use_mp: bool = False,
     ) -> Tuple[float, float]:
         """
         Evaluate the agent for ``n_eval_episodes`` episodes and returns average reward and std of reward.
@@ -72,15 +71,15 @@ class Agent(ABC):
                 They are split evenly between the environments (and their sub-environments, or PettingZoo agents),
                 each contributing a fixed number of episodes, so that environments with shorter episodes are not
                 over-represented. Environment factories without episodes to contribute are not instantiated.
+                The environments of each environment factory are created, stepped and closed in a process of their own
+                (EnvironmentProcess, spawned like multiprocessing collectors), so factory functions must be picklable
+                (module-level functions, classes or `functools.partial` of them; no lambdas or local functions).
             connector (Connector): Connector for logging evaluation metrics.
             logging_frequency (int): Frequency with which evaluation metrics are logged, in episodes of all
                 environments.
             deterministic (bool): Whether the agents' actions should be determined in a deterministic or stochastic way.
             close_environments (bool): Whether the given environments are closed after the evaluation (default).
                 Environments created from environment factories are always closed.
-            use_mp (bool): Whether the environments of each environment factory are created, stepped and closed in a
-                process of their own (EnvironmentProcess, spawned: the factory functions must be picklable), as
-                multiprocessing collectors run them, instead of all in the evaluating process.
         """
         if n_eval_episodes < 1:
             raise ValueError(f"n_eval_episodes must be at least 1, got {n_eval_episodes}.")
@@ -224,13 +223,7 @@ class Agent(ABC):
                     for (_, env_func), n_factory_episodes in zip(evaluation_environments, factory_episodes):
                         if n_factory_episodes == 0:
                             continue
-                        if use_mp:
-                            environments_from_callable.append(EnvironmentProcess(env_func))
-                            continue
-                        instantiated_environment = env_func()
-                        if isinstance(instantiated_environment, list):
-                            instantiated_environment = envs_to_dummy_vec_env(instantiated_environment)
-                        environments_from_callable.append(instantiated_environment)
+                        environments_from_callable.append(EnvironmentProcess(env_func))
                     evaluation_environments = environments_from_callable
 
                 if isinstance(evaluation_environments[0], gym.Env):

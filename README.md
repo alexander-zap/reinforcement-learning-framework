@@ -154,6 +154,8 @@ This evaluation method is implemented in the [evaluate function of the agent](sr
 agent.evaluate(evaluation_environment=environment, n_eval_episodes=100, deterministic=False)
 ```
 
+The environments of each `EnvironmentFactory` are created, stepped and closed in a spawned process of their own, so the factory function must be picklable (a module-level function, a class or a `functools.partial` of them; no lambdas or local functions). With all games in the evaluating process, each evaluation step took longer than in training, and policies sensitive to the time between actions evaluated worse than they trained.
+
 ### Exporting the policy as ONNX model
 
 The policies of the Stable-Baselines 3, Imitation and d3rlpy agents can be exported as ONNX model, e.g., for inference outside of Python:

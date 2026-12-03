@@ -10,6 +10,7 @@ import pytest
 from gymnasium import spaces
 from stable_baselines3.common.vec_env import DummyVecEnv
 
+from rl_framework.agent import base_agent
 from rl_framework.util import EnvironmentProcess, FeaturesExtractor
 from tests.toys import (
     ConstantActionAgent,
@@ -57,16 +58,17 @@ def test_given_environments_can_be_kept_open_for_further_evaluations():
     assert not any(environment.closed for environment in environments)
 
 
-def test_environments_created_by_factories_are_closed_even_if_the_given_environments_are_kept_open():
-    created = []
+def test_environments_created_by_factories_are_closed_even_if_the_given_environments_are_kept_open(monkeypatch):
+    processes = []
 
-    def create_environment():
-        created.append(Toy())
-        return created[-1]
+    def recording_environment_process(environment_function):
+        processes.append(EnvironmentProcess(environment_function))
+        return processes[-1]
 
-    evaluate([(Toy(), create_environment)], close_environments=False)
+    monkeypatch.setattr(base_agent, "EnvironmentProcess", recording_environment_process)
+    evaluate([(Toy(), Toy)], close_environments=False)
 
-    assert created and all(environment.closed for environment in created)
+    assert processes and all(process.closed and not process.process.is_alive() for process in processes)
 
 
 def test_vec_envs_are_evaluated_in_their_own_threads():
@@ -74,15 +76,15 @@ def test_vec_envs_are_evaluated_in_their_own_threads():
     assert (mean_reward, std_reward) == (5.0, 0.0)
 
 
-@pytest.mark.parametrize(
-    "factory",
-    [
-        lambda: Toy(),
-        lambda: [Toy(), Toy()],
-        lambda: DummyVecEnv([Toy]),
-    ],
-    ids=["gym-env", "list-of-gym-envs", "vec-env"],
-)
+def two_toys():
+    return [Toy(), Toy()]
+
+
+def toy_vec_env():
+    return DummyVecEnv([Toy])
+
+
+@pytest.mark.parametrize("factory", [Toy, two_toys, toy_vec_env], ids=["gym-env", "list-of-gym-envs", "vec-env"])
 def test_environment_factories_are_instantiated(factory):
     mean_reward, std_reward = evaluate([(Toy(), factory), (Toy(), factory)])
     assert (mean_reward, std_reward) == (5.0, 0.0)
@@ -154,7 +156,7 @@ def test_evaluation_episode_rewards_are_logged_to_the_connector():
     assert all(value == 5.0 for _, value in logged)
 
 
-# --- Environment factories in processes of their own (use_mp) ---------------------------------------------------
+# --- Environment factories in processes of their own -------------------------------------------------------------
 
 
 class ProcessCheckingToy(Toy):
@@ -185,8 +187,8 @@ def failing_factory():
     ],
     ids=["gym-env", "list-of-gym-envs"],
 )
-def test_use_mp_steps_the_environments_of_factories_in_processes_of_their_own(factory):
-    mean_reward, std_reward = evaluate([(Toy(), factory), (Toy(), factory)], use_mp=True)
+def test_the_environments_of_factories_are_stepped_in_processes_of_their_own(factory):
+    mean_reward, std_reward = evaluate([(Toy(), factory), (Toy(), factory)])
     assert (mean_reward, std_reward) == (5.0, 0.0)
 
 
