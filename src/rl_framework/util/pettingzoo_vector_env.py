@@ -21,8 +21,10 @@ class PettingZooVectorEnv(gymnasium.vector.VectorEnv):
     so their episode ends with its real last transition. Until the environment is reset, their slot then gets dummy
     steps: an empty observation (zeros), reward 0, truncated (with the empty observation as `terminal_observation`), and
     the infos `discard` (not counted as episode, e.g., by the episode logging) and `dummy_step` (their share of all
-    steps is logged). The training algorithm still learns from these steps: being truncated, their values bootstrap
-    from the empty observation itself, which keeps them uninformative, but they take up batch samples.
+    steps is logged). Each dummy step is an episode of its own, with `discard` at its (only, terminal) step.
+    SB3 still learns from these steps: being truncated, their values bootstrap from the empty observation itself,
+    which keeps them uninformative, but they take up batch samples. The async agent drops them before training with
+    the algorithm parameter `drop_discarded_episodes=True` (async-gym-agents >= 0.6).
 
     Agents which restart on their own while the other agents continue: see `AutoResetSB3VecEnvWrapper`.
     Replaces supersuit's `MarkovVectorEnv`, whose `black_death` option does not support leaving agents.
