@@ -323,6 +323,22 @@ def test_loading_keeps_the_trained_features_extractor_and_applies_new_parameters
     assert applied(loaded)
 
 
+@pytest.mark.parametrize(
+    ("algorithm_class", "device_parameters"),
+    [(BC, {"device": "cpu"}), (GAIL, {"rl_algo_kwargs": RL_ALGO_KWARGS})],
+    ids=["BC", "GAIL"],
+)
+def test_loading_puts_the_policy_on_the_configured_device(demonstrations, tmp_path, algorithm_class, device_parameters):
+    """The loaded policy is on the configured device (here the CPU), also when a GPU is available."""
+    parameters = {**ALGORITHM_PARAMETERS[algorithm_class], **device_parameters}
+    _, path = save_trained_agent_with_features_extractor(tmp_path, demonstrations, algorithm_class, **parameters)
+
+    loaded = make_agent(algorithm_class, features_extractor=Linear(input_dim=4), **parameters)
+    loaded.load_from_file(path, parameters)
+
+    assert loaded.algorithm_policy.device == th.device("cpu")
+
+
 @pytest.mark.parametrize("algorithm_class", [BC, GAIL])
 def test_loading_rejects_another_network_architecture(demonstrations, tmp_path, algorithm_class):
     saved_parameters = {**ALGORITHM_PARAMETERS[algorithm_class], "policy_kwargs": {"net_arch": [8]}}

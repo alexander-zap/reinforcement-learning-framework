@@ -138,16 +138,22 @@ class AlgorithmWrapper(ABC):
         self.save_policy(algorithm.policy, folder_path)
         self.save_algorithm(algorithm, folder_path)
 
-    @staticmethod
-    def _load_saved_policy_variables(folder_path: Path) -> Dict:
+    def _configured_device(self) -> torch.device:
+        """
+        Device the agent is configured to train on: the `device` of `rl_algo_kwargs` for algorithms training an SB3
+        algorithm (e.g., GAIL), else the `device` algorithm parameter (e.g., BC), "auto" by default (as when training).
+        """
+        return get_device(self.rl_algo_kwargs.get("device", self.algorithm_parameters.get("device", "auto")))
+
+    def _load_saved_policy_variables(self, folder_path: Path) -> Dict:
         """Variables of the saved policy (see `save_policy`): its `state_dict` and constructor parameters (`data`)."""
         return torch.load(
-            (folder_path / FILE_NAME_POLICY).as_posix(), map_location=get_device("auto"), weights_only=False
+            (folder_path / FILE_NAME_POLICY).as_posix(), map_location=self._configured_device(), weights_only=False
         )
 
     def load_policy(self, folder_path: Path) -> BasePolicy:
         # Method mainly copied from BasePolicy.load, but with manual addition of features_extractor to policy_kwargs
-        device = get_device("auto")
+        device = self._configured_device()
         saved_policy_variables = self._load_saved_policy_variables(folder_path)
 
         # The saved policy only contains the class of the features extractor (`save_policy` removes the extractor), so
