@@ -141,7 +141,8 @@ agent = StableBaselinesAgent(PPO, algorithm_parameters, features_extractor=MyFea
 
 - Stable-Baselines 3, Imitation and d3rlpy agents train the features extractor together with their networks and save it with the model. For d3rlpy, the features extractor is put in front of the network of the configured encoder factory (default: 256x256 MLP). The discriminators of GAIL and AIRL get their own copy of the features extractor.
 - `QLearning` does not train it: use a pretrained, frozen features extractor (a trainable one logs a warning). Its weights are saved with the Q-table.
-- On load, the agent's features extractor must match the saved one (class, output size, parameter shapes), otherwise a `ValueError` is raised. Its preprocessing is not compared.
+- On load, the agent's features extractor must match the saved one (class, output size, parameter shapes), otherwise a `ValueError` is raised. Its preprocessing is not compared (nor, for imitation policies saved by 0.12 or earlier without an algorithm, e.g. BC, anything but its presence).
+- Lazy modules (e.g. `torch.nn.LazyLinear`) are not supported in features extractors.
 
 Details in [Features extractors](docs/features-extractors.md).
 

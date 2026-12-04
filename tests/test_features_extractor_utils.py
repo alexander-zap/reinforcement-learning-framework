@@ -133,6 +133,8 @@ def test_vec_env_wrapper_passes_dict_observations_as_one_dict_per_environment():
     batches = []
 
     class RecordingExtractor(Linear):
+        preprocessed_observation_space = BOX
+
         def preprocess(self, observations):
             batches.append(observations)
             return np.zeros((len(observations), 3), np.float32)
@@ -148,6 +150,112 @@ def test_vec_env_wrapper_passes_dict_observations_as_one_dict_per_environment():
 
     assert len(batches[0]) == 2
     assert all(isinstance(observation, dict) and set(observation) == {"x"} for observation in batches[0])
+
+
+# Observations of ones
+DICT_SPACE = spaces.Dict({"x": spaces.Box(1, 1, (3,), np.float32), "y": spaces.Box(1, 1, (2,), np.float32)})
+
+
+class DictToy(Toy):
+    def __init__(self):
+        super().__init__(observation_space=DICT_SPACE, episode_length=2)
+
+
+class DictDoubling(FeaturesExtractor):
+    """Dict observations in, dict observations out (each value doubled)."""
+
+    preprocessed_observation_space = spaces.Dict(
+        {"x": spaces.Box(2, 2, (3,), np.float32), "y": spaces.Box(2, 2, (2,), np.float32)}
+    )
+    output_dim = 5
+
+    def preprocess(self, observations):
+        return np.array([{key: value * 2 for key, value in observation.items()} for observation in observations])
+
+    def forward(self, observations):
+        return th.cat([observations["x"], observations["y"]], dim=1)
+
+
+@pytest.mark.parametrize("features_extractor", [Linear(), DictDoubling()], ids=["default_preprocess", "dict_to_dict"])
+def test_vec_env_wrapper_batches_dict_results_back_into_a_dict_of_arrays(features_extractor):
+    wrapped = wrap_environment_with_features_extractor_preprocessor(DummyVecEnv([DictToy, DictToy]), features_extractor)
+    expected_value = 2 if isinstance(features_extractor, DictDoubling) else 1
+
+    observations = wrapped.reset()
+
+    # As SB3 expects for Dict observation spaces (e.g., for a MultiInputPolicy)
+    assert isinstance(observations, dict) and set(observations) == {"x", "y"}
+    np.testing.assert_array_equal(observations["x"], np.full((2, 3), expected_value))
+    np.testing.assert_array_equal(observations["y"], np.full((2, 2), expected_value))
+    wrapped.step(np.zeros(2, dtype=np.int64))
+    observations, _, dones, infos = wrapped.step(np.zeros(2, dtype=np.int64))
+    assert dones.all() and observations["x"].shape == (2, 3)
+    assert all(isinstance(info["terminal_observation"], dict) for info in infos)
+
+
+def test_sb3_trains_a_multi_input_policy_on_a_preprocessed_dict_vec_env():
+    agent = SB3Agent(
+        PPO,
+        {"policy": "MultiInputPolicy", "n_steps": 8, "batch_size": 8, "n_epochs": 1, "device": "cpu"},
+        features_extractor=DictDoubling(),
+    )
+
+    agent.train(total_timesteps=16, connector=DummyConnector(), training_environments=[DummyVecEnv([DictToy, DictToy])])
+
+
+def test_vec_env_wrapper_passes_tuple_observations_as_one_tuple_per_environment():
+    batches = []
+    tuple_space = spaces.Tuple((BOX, spaces.Box(-1, 1, (2,), np.float32)))
+
+    class Concatenating(FeaturesExtractor):
+        preprocessed_observation_space = spaces.Box(-1, 1, (5,), np.float32)
+        output_dim = 5
+
+        def preprocess(self, observations):
+            batches.append(observations)
+            return np.array([np.concatenate(observation) for observation in observations])
+
+        def forward(self, observations):
+            return observations
+
+    class TupleToy(Toy):
+        def __init__(self):
+            super().__init__(observation_space=tuple_space, episode_length=2)
+
+    wrapped = wrap_environment_with_features_extractor_preprocessor(
+        DummyVecEnv([TupleToy, TupleToy, TupleToy]), Concatenating()
+    )
+    observations = wrapped.reset()
+
+    assert len(batches[0]) == 3
+    assert all(isinstance(observation, tuple) and len(observation) == 2 for observation in batches[0])
+    assert observations.shape == (3, 5)
+    wrapped.step(np.zeros(3, dtype=np.int64))
+    _, _, dones, infos = wrapped.step(np.zeros(3, dtype=np.int64))
+    assert dones.all() and all(info["terminal_observation"].shape == (5,) for info in infos)
+
+
+class ResetInfoToy(Toy):
+    def reset(self, *, seed=None, options=None):
+        observation, _ = super().reset(seed=seed, options=options)
+        return observation, {"reset_marker": True}
+
+
+def test_vec_env_wrapper_passes_the_reset_infos_through():
+    wrapped = wrap_environment_with_features_extractor_preprocessor(DummyVecEnv([ResetInfoToy, Toy]), Doubling())
+    reset_infos = wrapped.reset_infos
+
+    wrapped.reset()
+
+    # Also the same list object (callbacks may keep it)
+    assert wrapped.reset_infos is reset_infos
+    assert reset_infos[0] == {"reset_marker": True} and reset_infos[1] == {}
+    reset_infos[0].clear()
+    for _ in range(5):
+        wrapped.step(np.zeros(2, dtype=np.int64))
+    # Auto-reset of the first sub-environment after its episode of 5 steps
+    assert reset_infos[0] == {"reset_marker": True}
+
 
 
 @pytest.mark.parametrize(

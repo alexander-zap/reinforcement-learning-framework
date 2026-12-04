@@ -20,7 +20,9 @@ from rl_framework.util import (
     StableBaselinesFeaturesExtractor,
     add_callbacks_to_callback,
     check_saved_features_extractor,
+    check_saved_features_extractor_description,
     check_specified_policy_kwargs,
+    describe_features_extractor,
     get_sb3_policy_kwargs_for_features_extractor,
 )
 
@@ -126,7 +128,15 @@ class AlgorithmWrapper(ABC):
         data = policy._get_constructor_parameters()
         if hasattr(policy, "share_features_extractor"):
             data["share_features_extractor"] = policy.share_features_extractor
-        torch.save({"state_dict": policy.state_dict(), "data": data}, (folder_path / FILE_NAME_POLICY).as_posix())
+        saved_policy_variables = {
+            "state_dict": policy.state_dict(),
+            "data": data,
+            # To check the agent's features extractor on load (class and configuration, see `load_policy`)
+            "features_extractor": (
+                describe_features_extractor(self.features_extractor) if self.features_extractor else None
+            ),
+        }
+        torch.save(saved_policy_variables, (folder_path / FILE_NAME_POLICY).as_posix())
         if features_extractor_from_kwargs:
             policy.features_extractor_kwargs.update({"features_extractor": features_extractor_from_kwargs})
 
@@ -156,13 +166,17 @@ class AlgorithmWrapper(ABC):
         device = self._configured_device()
         saved_policy_variables = self._load_saved_policy_variables(folder_path)
 
-        # The saved policy only contains the class of the features extractor (`save_policy` removes the extractor), so
-        #  only its presence is checked. For BC, or if no algorithm was saved, this is the only features extractor check
-        #  (otherwise, `_load_rl_algo` compares it fully).
+        # The saved policy data only contains the class of the features extractor (`save_policy` removes the extractor);
+        #  its description (class and configuration) is saved next to it. Policies saved without the description (before
+        #  it was saved) are only checked for the presence of a features extractor.
         saved_has_features_extractor = saved_policy_variables["data"].get("features_extractor_class") is (
             StableBaselinesFeaturesExtractor
         )
-        if saved_has_features_extractor != bool(self.features_extractor):
+        if "features_extractor" in saved_policy_variables:
+            check_saved_features_extractor_description(
+                saved_policy_variables["features_extractor"], self.features_extractor
+            )
+        elif saved_has_features_extractor != bool(self.features_extractor):
             raise ValueError(
                 f"The loaded policy {'has a' if saved_has_features_extractor else 'has no'} features extractor, but "
                 f"the agent {'has none' if saved_has_features_extractor else 'has one'}."

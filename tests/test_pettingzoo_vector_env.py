@@ -34,11 +34,16 @@ def test_left_agents_get_discarded_truncated_dummy_steps_until_the_reset():
     vector_env.reset()
 
     step(vector_env)
-    _, rewards, terminations, truncations, infos = step(vector_env)
-    # "b" leaves with its real last step
+    observations, rewards, terminations, truncations, infos = step(vector_env)
+    # "b" leaves with its real last step: its last observation as terminal observation, while its slot already returns
+    #   the empty observation (the dummy steps are transitions from and to the empty observation)
     assert rewards.tolist() == [2.0, 2.0]
     assert terminations.tolist() == [False, True] and truncations.tolist() == [False, False]
     assert "discard" not in infos[1]
+    assert BOX.contains(infos[1]["terminal_observation"])
+    assert not np.array_equal(infos[1]["terminal_observation"], np.zeros(3, np.float32))
+    np.testing.assert_array_equal(observations[1], np.zeros(3, np.float32))
+    assert "terminal_observation" not in infos[0]
 
     for _ in range(2):
         observations, rewards, terminations, truncations, infos = step(vector_env)

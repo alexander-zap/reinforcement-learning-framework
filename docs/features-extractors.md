@@ -6,7 +6,9 @@ A [`FeaturesExtractor`](../src/rl_framework/util/features_extractor_utils.py) is
 - `preprocess(observations) -> np.ndarray`: numpy preprocessing before the model. The agents apply it to the
   observations of the environments (training, `evaluate`, `record_video`) and to recorded demonstrations. The default
   only converts to a numpy array. It gets a batch of observations: one for a gym or PettingZoo environment, all
-  sub-environments' for a `VecEnv` (dict observations as an array of one dict per sub-environment). The environments
+  sub-environments' for a `VecEnv` (dict and tuple observations as an array of one dict / tuple per sub-environment;
+  if `preprocessed_observation_space` is a Dict or Tuple space, the results are batched back into a dict / tuple of
+  arrays, as SB3 expects). The environments
   of an `EnvironmentFactory` are preprocessed when the factory creates them (also in subprocesses).
 - `forward(tensor) -> tensor`: a torch module inside the model, with the attribute `output_dim` (size of its output)
   and optionally `preprocessed_observation_space` (the observation space after `preprocess`).
@@ -30,7 +32,8 @@ Next to the policy (the generator), GAIL and AIRL train a discriminator (reward 
 the discriminator gets **its own copy** of the features extractor in front of imitation's `BasicRewardNet`, which then
 works on the extracted features (`output_dim`). The copy is trained with the discriminator loss, independent of the
 policy's copy. The discriminator is saved with the agent (so training continues with it after loading), including its
-copy of the features extractor; only the policy's copy is used to act.
+copy of the features extractor; only the policy's copy is used to act. Both copies get the observations in the same
+layout: channel-last images, which SB3 transposes for the policy, are transposed for the discriminator, too.
 
 ### D3RLPYAgent
 
@@ -74,12 +77,18 @@ On load, the agent's features extractor must match the one saved with the model;
 `ValueError` which lists the differences. Compared are the class, `output_dim`, `preprocessed_observation_space` and the
 shapes of the parameters (not their values, which come from the file). Loading also raises if only one of the saved
 model and the agent has a features extractor. For GAIL and AIRL, the features extractor of the saved discriminator is
-checked as well.
+checked as well. Exception: imitation policies saved by version 0.12 or earlier without a saved algorithm (e.g. BC)
+did not store the features extractor's description; for them, only its presence is checked (a features extractor of
+another class with the same parameter names and shapes is not detected).
 
 ## Limitations
 
 - **Dict observations with GAIL and AIRL are not supported.** imitation's adversarial training requires array
   observations (also after `preprocess`).
+
+- **Lazy modules (e.g. `torch.nn.LazyLinear`) are not supported.** The features extractor passed to the agent stays
+  uninitialized (only its copies in the networks run `forward`), so its parameter shapes, which are saved and compared
+  on load, are unknown: saving or loading fails. Specify the input sizes of the layers instead.
 
 - **Preprocessing is not checked on load.** `preprocess` is arbitrary user code and cannot be compared. Two features
   extractors of the same class with the same structure but a different preprocessing (e.g. other normalization
