@@ -18,10 +18,12 @@ class PettingZooVectorEnv(gymnasium.vector.VectorEnv):
     the observations of the new episode (the last observations are passed as `terminal_observation` infos).
 
     Agents which leave before the other agents (done, and no longer in `agents`): their done step is passed through,
-    so their episode ends with its real last transition. Until the environment is reset, their slot then gets dummy
-    steps: an empty observation (zeros), reward 0, truncated (with the empty observation as `terminal_observation`), and
-    the infos `discard` (not counted as episode, e.g., by the episode logging) and `dummy_step` (their share of all
-    steps is logged). Each dummy step is an episode of its own, with `discard` at its (only, terminal) step.
+    so their episode ends with its real last transition (its last observation as `terminal_observation`; the returned
+    observation is already the empty one, from which the dummy steps start). Until the environment is reset, their
+    slot then gets dummy steps: an empty observation (zeros), reward 0, truncated (with the empty observation as
+    `terminal_observation`), and the infos `discard` (not counted as episode, e.g., by the episode logging) and
+    `dummy_step` (their share of all steps is logged). Each dummy step is an episode of its own, with `discard` at its
+    (only, terminal) step.
     SB3 still learns from these steps: being truncated, their values bootstrap from the empty observation itself,
     which keeps them uninformative, but they take up batch samples. The async agent drops them before training with
     the algorithm parameter `drop_discarded_episodes=True`.
@@ -95,6 +97,17 @@ class PettingZooVectorEnv(gymnasium.vector.VectorEnv):
             slot_observations, reset_infos = self.reset()
             slot_infos = [{**info, **reset_info} for info, reset_info in zip(slot_infos, reset_infos)]
         else:
+            # A slot of an agent which left with this step (no longer in `agents`; agents which restart on their own
+            #   stay) starts its dummy steps from the empty observation right away (its last observation is the
+            #   `terminal_observation`), so that each dummy step is a transition from and to the empty one
+            observations = dict(observations)
+            left_agents = stepped_agents - set(self.par_env.agents)
+            for index, agent in enumerate(self.possible_agents):
+                if agent in left_agents:
+                    slot_infos[index].setdefault(
+                        "terminal_observation", observations.get(agent, self._empty_observation)
+                    )
+                    observations[agent] = self._empty_observation
             slot_observations = self._concatenate_observations(observations)
         return slot_observations, slot_rewards, slot_terminations, slot_truncations, slot_infos
 

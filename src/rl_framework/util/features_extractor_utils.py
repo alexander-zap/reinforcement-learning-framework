@@ -48,9 +48,19 @@ def encode_observations_with_features_extractor(
     return features
 
 
+def _object_batch(observations: list) -> np.ndarray:
+    """Batch of observations as array, with dict and tuple observations as objects (`np.array` would unpack tuples)."""
+    if observations and isinstance(observations[0], (dict, tuple)):
+        batch = np.empty(len(observations), dtype=object)
+        for index, observation in enumerate(observations):
+            batch[index] = observation
+        return batch
+    return np.array(observations)
+
+
 def _preprocess_one(features_extractor: "FeaturesExtractor", observation):
     """Preprocess a single observation (`preprocess` takes a batch)."""
-    return features_extractor.preprocess(np.array([observation]))[0]
+    return features_extractor.preprocess(_object_batch([observation]))[0]
 
 
 def _preprocessed_space(features_extractor: "FeaturesExtractor", observation_space: gym.spaces.Space):
@@ -101,8 +111,12 @@ class FeaturesExtractorPreprocessingPettingzooWrapper(BaseParallelWrapper):
 class FeaturesExtractorPreprocessingVecEnvWrapper(VecEnvWrapper):
     """
     Preprocesses the observations of a VecEnv (one `preprocess` call per batch), including the `terminal_observation`
-    infos of done sub-environments. Dict observations (a dict of batched arrays in SB3) are passed to `preprocess`
-    like those of a gym.Env: as an array of one dict per sub-environment.
+    infos of done sub-environments. Dict and Tuple observations (a dict / tuple of batched arrays in SB3) are passed to
+    `preprocess` like those of a gym.Env: as an array of one dict / tuple per sub-environment. If the preprocessed
+    observation space is a Dict or Tuple space, the preprocessed observations (one per sub-environment) are batched
+    back into a dict / tuple of batched arrays.
+
+    The `reset_infos` of the wrapped VecEnv are passed through (the same list object, updated in place).
     """
 
     def __init__(self, venv: VecEnv, features_extractor: "FeaturesExtractor"):
@@ -111,16 +125,33 @@ class FeaturesExtractorPreprocessingVecEnvWrapper(VecEnvWrapper):
 
     def _preprocess(self, observations):
         if isinstance(observations, dict):
-            batch = np.empty(self.num_envs, dtype=object)
-            batch[:] = [{key: value[i] for key, value in observations.items()} for i in range(self.num_envs)]
-            observations = batch
-        return self.features_extractor.preprocess(observations)
+            observations = _object_batch(
+                [{key: value[i] for key, value in observations.items()} for i in range(self.num_envs)]
+            )
+        elif isinstance(observations, tuple):
+            observations = _object_batch([tuple(value[i] for value in observations) for i in range(self.num_envs)])
+        preprocessed = self.features_extractor.preprocess(observations)
+        if isinstance(self.observation_space, gym.spaces.Dict):
+            return {
+                key: np.stack([observation[key] for observation in preprocessed])
+                for key in self.observation_space.spaces
+            }
+        if isinstance(self.observation_space, gym.spaces.Tuple):
+            return tuple(
+                np.stack([observation[index] for observation in preprocessed])
+                for index in range(len(self.observation_space.spaces))
+            )
+        return preprocessed
 
     def reset(self):
-        return self._preprocess(self.venv.reset())
+        observations = self.venv.reset()
+        # In place: callbacks may keep a reference to the list
+        self.reset_infos[:] = self.venv.reset_infos
+        return self._preprocess(observations)
 
     def step_wait(self):
         observations, rewards, dones, infos = self.venv.step_wait()
+        self.reset_infos[:] = self.venv.reset_infos
         for info in infos:
             if "terminal_observation" in info:
                 info["terminal_observation"] = _preprocess_one(self.features_extractor, info["terminal_observation"])

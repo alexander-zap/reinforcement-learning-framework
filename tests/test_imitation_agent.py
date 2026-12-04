@@ -27,7 +27,7 @@ from rl_framework.agent.imitation.imitation.algorithms import BCAlgorithmWrapper
 from rl_framework.agent.imitation.imitation.algorithms.reward_net import (
     FeaturesExtractorRewardNet,
 )
-from rl_framework.util import LoggingCallback, SavingCallback
+from rl_framework.util import FeaturesExtractor, LoggingCallback, SavingCallback
 from tests.toys import (
     BOX,
     InProcessImitationAgent,
@@ -358,7 +358,7 @@ class Negated(Linear):
         return -super().forward(observations)
 
 
-@pytest.mark.parametrize("algorithm_class", [GAIL, AIRL, DensityAlgorithm, SQIL])
+@pytest.mark.parametrize("algorithm_class", [BC, GAIL, AIRL, DensityAlgorithm, SQIL])
 def test_loading_rejects_another_features_extractor_class_for_training_again(demonstrations, tmp_path, algorithm_class):
     _, path = save_trained_agent_with_features_extractor(tmp_path, demonstrations, algorithm_class)
 
@@ -374,8 +374,8 @@ def test_loading_rejects_another_features_extractor_class_for_training_again(dem
 @pytest.mark.parametrize(
     "algorithm_class, saved_extractor, loaded_extractor, message",
     [
-        (BC, Linear(input_dim=4), None, "The loaded policy has a features extractor, but the agent has none"),
-        (BC, None, Linear(input_dim=4), "The loaded policy has no features extractor, but the agent has one"),
+        (BC, Linear(input_dim=4), None, "The loaded model has a features extractor, but the agent has none"),
+        (BC, None, Linear(input_dim=4), "The loaded model has no features extractor, but the agent has one"),
         (GAIL, Linear(input_dim=4), None, "The loaded model has a features extractor, but the agent has none"),
         (GAIL, None, Linear(input_dim=4), "The loaded model has no features extractor, but the agent has one"),
     ],
@@ -567,3 +567,47 @@ def test_adversarial_reward_net_applies_the_features_extractor_to_preprocessed_o
 
     assert agent.algorithm._reward_net.observation_space.shape == (2,)
     assert agent.algorithm._reward_net.features_extractor.layer.in_features == 2
+
+
+def test_bc_loading_of_policies_saved_without_features_extractor_description_checks_only_its_presence(
+    demonstrations, tmp_path, monkeypatch
+):
+    _, path = save_trained_agent_with_features_extractor(tmp_path, demonstrations, BC)
+    load_saved_policy_variables = BCAlgorithmWrapper._load_saved_policy_variables
+
+    def without_description(self, folder_path):
+        saved_policy_variables = load_saved_policy_variables(self, folder_path)
+        saved_policy_variables.pop("features_extractor")
+        return saved_policy_variables
+
+    # Policies saved before the description was saved
+    monkeypatch.setattr(BCAlgorithmWrapper, "_load_saved_policy_variables", without_description)
+
+    make_agent(BC, features_extractor=Negated(input_dim=4)).load_from_file(path)
+    with pytest.raises(ValueError, match="The loaded policy has a features extractor, but the agent has none"):
+        make_agent(BC).load_from_file(path)
+
+
+class ImageConvolution(FeaturesExtractor):
+    """Convolution over channel-first images (as SB3 passes images to the policy)."""
+
+    output_dim = 4
+
+    def __init__(self):
+        super().__init__()
+        self.convolution = th.nn.Conv2d(3, 4, kernel_size=8)
+
+    def forward(self, observations):
+        return self.convolution(observations).flatten(1)
+
+
+def test_adversarial_reward_net_gets_channel_last_images_channel_first_like_the_policy():
+    image_space = gym.spaces.Box(0, 255, (8, 8, 3), np.uint8)
+    reward_net = FeaturesExtractorRewardNet(image_space, gym.spaces.Discrete(2), ImageConvolution())
+    images = np.stack([image_space.sample() for _ in range(5)])
+
+    state, _, next_state, _ = reward_net.preprocess(images, np.zeros(5), images, np.zeros(5))
+
+    assert state.shape == next_state.shape == (5, 3, 8, 8)
+    th.testing.assert_close(state, th.as_tensor(images).permute(0, 3, 1, 2).float() / 255)
+    assert reward_net.predict(images, np.zeros(5), images, np.zeros(5)).shape == (5,)

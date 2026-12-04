@@ -199,3 +199,58 @@ def test_recording_passes_the_episode_context_to_the_agent(tmp_path, monkeypatch
     # Simple: whole episodes until 5 frames (4 per episode); SB3: 5 steps
     assert agent.contexts == (episode * 2 if not sb3_replay else (episode * 2)[:5])
     assert len(agent.episode_keys) == 1
+
+
+@pytest.mark.parametrize("from_factory", [False, True], ids=["vec_env", "factory"])
+def test_sb3_recording_acts_in_every_sub_environment_of_a_vec_env(tmp_path, monkeypatch, from_factory):
+    monkeypatch.setattr(video_recording.subprocess, "run", lambda command, **kwargs: FFMPEG_SUCCESS)
+    agent = ContextRecordingAgent()
+
+    def env_func():
+        return DummyVecEnv([lambda: Toy(episode_length=3), lambda: Toy(episode_length=3)])
+
+    environment = (Toy(), env_func) if from_factory else env_func()
+    record_video(agent, environment, tmp_path / "replay.mp4", video_length=5)
+
+    # One action per sub-environment and step, each with the context of its own episode
+    assert len(agent.contexts) == 2 * 5
+    assert len(agent.episode_keys) == 2
+    episode = [(0.0, True), (1.0, False), (1.0, False)]
+    assert agent.contexts[0::2] == agent.contexts[1::2] == (episode * 2)[:5]
+
+
+@pytest.mark.parametrize("from_factory", [False, True], ids=["environment", "factory"])
+def test_sb3_recording_passes_dict_observations_of_the_sub_environment(tmp_path, monkeypatch, from_factory):
+    monkeypatch.setattr(video_recording.subprocess, "run", lambda command, **kwargs: FFMPEG_SUCCESS)
+    agent = ConstantActionAgent()
+    observation_space = spaces.Dict({"x": spaces.Box(1, 1, (3,), np.float32), "y": spaces.Discrete(2)})
+
+    def env_func():
+        return Toy(observation_space=observation_space, episode_length=3)
+
+    environment = (Toy(), env_func) if from_factory else env_func()
+    record_video(agent, environment, tmp_path / "replay.mp4", video_length=5)
+
+    assert len(agent.observations) == 5
+    for observation in agent.observations:
+        assert set(observation) == {"x", "y"}
+        np.testing.assert_array_equal(observation["x"], [1, 1, 1])
+
+
+class FailingClosingToy(ClosingToy):
+    def close(self):
+        super().close()
+        raise RuntimeError("close failed")
+
+
+def test_recording_closes_all_environments_of_a_factory_even_if_closing_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(video_recording.subprocess, "run", lambda command, **kwargs: FFMPEG_SUCCESS)
+    ClosingToy.created = []
+
+    def env_func():
+        return [ClosingToy(episode_length=3), FailingClosingToy(episode_length=3), ClosingToy(episode_length=3)]
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        record_video(ConstantActionAgent(), (Toy(), env_func), tmp_path / "replay.mp4", video_length=5)
+
+    assert len(ClosingToy.created) == 3 and all(environment.closed for environment in ClosingToy.created)
