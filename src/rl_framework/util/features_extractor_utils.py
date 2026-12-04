@@ -143,21 +143,18 @@ class FeaturesExtractorPreprocessingVecEnvWrapper(VecEnvWrapper):
             )
         return preprocessed
 
-    def _update_reset_infos(self):
-        # In place: callbacks may keep a reference to the list
-        self.reset_infos[:] = getattr(self.venv, "reset_infos", None) or [{} for _ in range(self.num_envs)]
-
     def reset(self):
-        observations = self._preprocess(self.venv.reset())
-        self._update_reset_infos()
-        return observations
+        observations = self.venv.reset()
+        # In place: callbacks may keep a reference to the list
+        self.reset_infos[:] = self.venv.reset_infos
+        return self._preprocess(observations)
 
     def step_wait(self):
         observations, rewards, dones, infos = self.venv.step_wait()
+        self.reset_infos[:] = self.venv.reset_infos
         for info in infos:
             if "terminal_observation" in info:
                 info["terminal_observation"] = _preprocess_one(self.features_extractor, info["terminal_observation"])
-        self._update_reset_infos()
         return self._preprocess(observations), rewards, dones, infos
 
 
