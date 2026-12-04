@@ -10,6 +10,7 @@ from .connector import (
     HuggingFaceUploadConfig,
     UploadConfig,
 )
+from .environment_process import EnvironmentProcess
 from .features_extractor_utils import (
     FeaturesExtractor,
     StableBaselinesFeaturesExtractor,

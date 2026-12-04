@@ -14,6 +14,7 @@ from rl_framework.util import (
     Connector,
     DummyConnector,
     Environment,
+    EnvironmentProcess,
     FeaturesExtractor,
     MetricAggregator,
     wrap_environment_with_features_extractor_preprocessor,
@@ -70,6 +71,9 @@ class Agent(ABC):
                 They are split evenly between the environments (and their sub-environments, or PettingZoo agents),
                 each contributing a fixed number of episodes, so that environments with shorter episodes are not
                 over-represented. Environment factories without episodes to contribute are not instantiated.
+                The environments of each environment factory are created, stepped and closed in a process of their own
+                (EnvironmentProcess, spawned like multiprocessing collectors), so factory functions must be picklable
+                (module-level functions, classes or `functools.partial` of them; no lambdas or local functions).
             connector (Connector): Connector for logging evaluation metrics.
             logging_frequency (int): Frequency with which evaluation metrics are logged, in episodes of all
                 environments.
@@ -219,10 +223,7 @@ class Agent(ABC):
                     for (_, env_func), n_factory_episodes in zip(evaluation_environments, factory_episodes):
                         if n_factory_episodes == 0:
                             continue
-                        instantiated_environment = env_func()
-                        if isinstance(instantiated_environment, list):
-                            instantiated_environment = envs_to_dummy_vec_env(instantiated_environment)
-                        environments_from_callable.append(instantiated_environment)
+                        environments_from_callable.append(EnvironmentProcess(env_func))
                     evaluation_environments = environments_from_callable
 
                 if isinstance(evaluation_environments[0], gym.Env):

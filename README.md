@@ -46,6 +46,8 @@ In short:
 - Create a new Unity project.
 - Navigate to the menu `Window -> Package Manager` and install the `com.unity.ml-agents` package in Unity. ➡ https://docs.unity3d.com/Manual/upm-ui-install.html
 
+Unity agents which restart on their own need an `ml-agents-envs` which passes the last observation of a finished episode as `final_observation` info (see [PettingZoo environments](#pettingzoo-environments)): the fork `ml-agents-envs` 1.35 on the `mlopsbi` Artifactory index.
+
 ## Getting Started
 
 ### Configuring an environment
@@ -72,6 +74,20 @@ agent.train(training_environments=environments, total_timesteps=N_TRAINING_TIMES
 ```
 
 Independent of which environment and which agent you choose, the unified interface allows to always start the training this way.
+
+#### PettingZoo environments
+
+PettingZoo `ParallelEnv`s are trained with one shared policy: each possible agent is one sub-environment ("slot") of the vectorized environment (see [`PettingZooVectorEnv`](src/rl_framework/util/pettingzoo_vector_env.py), used by the Stable-Baselines 3 and Imitation agents). The environment is reset once all agents are done.
+
+- **Agents which restart on their own** while the others continue follow gymnasium's auto-reset convention: the done step returns the first observation of the agent's next episode and passes the last observation of the finished one as `infos[agent]["final_observation"]`.
+- **Agents which leave before the others** (done, and no longer in `agents`): their done step ends their episode as usual. Until the environment is reset, their slot then gets dummy steps: an empty observation (zeros), reward 0, truncated, with the info `discard`. Dummy steps are not counted as episodes (episode logging, SB3's `ep_rew_mean`), but the algorithm still trains on them: they take up batch samples, and with normalized observations the zero observation is an ordinary state. Their share of all steps is logged as `Dummy step share` (once a dummy step occurred).
+- All agents must have the same observation and action spaces.
+
+The async agent (`AsyncStableBaselinesAgent`) does not take `ParallelEnv`s directly: pass them as `EnvironmentFactory`s, one per environment, whose function returns `pettingzoo_environments_to_vec_env([environment], max_num_cpus=1)` and whose stub is a single-agent `gym.Env` with the agents' observation and action spaces, e.g., `(stub, partial(pettingzoo_environments_to_vec_env, [environment], max_num_cpus=1))`. Each async worker then steps one PettingZoo environment, and each of its slots is an episode stream of its own. Since each dummy step is an episode flagged `discard`, the algorithm parameter `drop_discarded_episodes=True` drops them before training. With `use_mp=True`, the function is sent to the worker processes, so the environment in it must be picklable; create it inside the function for environments which are not (e.g., Unity).
+
+Not supported yet:
+
+- **Masking dummy steps** out of training (instead of training on them). Stable-Baselines 3 has no masking, it would need own rollout and replay buffers per algorithm. Worth it only if the `Dummy step share` turns out large.
 
 ### Imitation Learning agent
 
@@ -138,6 +154,8 @@ This evaluation method is implemented in the [evaluate function of the agent](sr
 agent.evaluate(evaluation_environment=environment, n_eval_episodes=100, deterministic=False)
 ```
 
+The environments of each `EnvironmentFactory` are created, stepped and closed in a spawned process of their own, so the factory function must be picklable (a module-level function, a class or a `functools.partial` of them; no lambdas or local functions). With all games in the evaluating process, each evaluation step took longer than in training, and policies sensitive to the time between actions evaluated worse than they trained.
+
 ### Exporting the policy as ONNX model
 
 The policies of the Stable-Baselines 3, Imitation and d3rlpy agents can be exported as ONNX model, e.g., for inference outside of Python:
@@ -199,6 +217,8 @@ uv run pytest tests --cov=src --cov-report=html --cov-report=term
 ```
 
 Have a look at the `htmlcov` folder, after the tests are done.
+
+A known bug gets a test which asserts the desired behavior, marked `@pytest.mark.xfail(strict=True)`. Its fix makes the test pass, which strict mode reports as a failure, so the marker is removed together with the fix.
 
 The ONNX export tests evaluate the exported models with ONNX Runtime (`onnxruntime`, part of the `dev` dependency group), see [ONNX export of agent policies](docs/onnx-export.md#development-notes).
 
