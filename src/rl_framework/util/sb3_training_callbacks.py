@@ -100,6 +100,8 @@ class LoggingCallback(EpisodeBatchableCallbackMixin, BaseCallback):
         self.log_distributions = log_distributions
         self.metric_aggregator = MetricAggregator(connector=connector, aggregate_distributions=log_distributions)
         self.logged_metadata_by_key: dict[str, object] = {}
+        self._cached_info_keys: tuple = ()
+        self._cached_meta_info_keys: List[str] = []
 
     def _on_step(self) -> bool:
         """
@@ -123,15 +125,26 @@ class LoggingCallback(EpisodeBatchableCallbackMixin, BaseCallback):
         return True
 
     def process_episode(self, context: EpisodeCallbackContext) -> bool:
-        """Aggregate framework metrics one transition at a time, exactly as `_on_step` does.
+        """Aggregate framework metrics of every transition, with exactly the result of `_on_step` per transition.
 
         Unlike checkpoint/pruning/reset-info handling below, this can't be reduced to
         inspecting only the episode's boundary transitions: `aggregate_step` needs every
         transition's reward/action/step-metrics, since any of them may carry a metric.
+        Array fields are read by row; other field types are sliced per transition.
         """
         batch = context.batch
-        for transition_index in range(batch.transition_count):
-            self._process_transition(batch, transition_index)
+        actions = batch.fields[resolve_episode_action_field(batch.episode_kind)]
+        rewards = batch.fields[resolve_episode_reward_field(batch.episode_kind)]
+        dones = batch.fields["dones"]
+        if all(isinstance(field, np.ndarray) for field in (actions, rewards, dones)):
+            # The aggregator logs nothing itself, so aggregating before logging the meta infos keeps the log order
+            self.metric_aggregator.aggregate_episode(actions, rewards, dones, batch.infos, batch.transition_count)
+            for transition_index in range(batch.transition_count):
+                for info in get_episode_infos(batch, transition_index):
+                    self._log_meta_infos(info)
+        else:
+            for transition_index in range(batch.transition_count):
+                self._process_transition(batch, transition_index)
 
         self._log_if_due(context.end_timestep)
         return True
@@ -158,9 +171,13 @@ class LoggingCallback(EpisodeBatchableCallbackMixin, BaseCallback):
 
     def _log_meta_infos(self, info: dict) -> None:
         """Log every `meta_*` entry in one step's/transition's info dict, deduping unchanged values."""
-        for key, value in info.items():
-            if key.startswith(constants.META_INFO_PREFIX):
-                self._log_metadata(key, value)
+        keys = tuple(info)
+        if keys != self._cached_info_keys:
+            # Consecutive info dicts usually have the same keys: scan for the prefix only when they change
+            self._cached_info_keys = keys
+            self._cached_meta_info_keys = [key for key in keys if key.startswith(constants.META_INFO_PREFIX)]
+        for key in self._cached_meta_info_keys:
+            self._log_metadata(key, info[key])
 
     def _log_if_due(self, num_timesteps: int) -> None:
         """Log and clear the aggregated metrics once `logging_frequency` episodes were recorded since the last log.

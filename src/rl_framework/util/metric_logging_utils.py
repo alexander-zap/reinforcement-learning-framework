@@ -75,6 +75,11 @@ class MetricAggregator:
         self.dummy_step_count = 0
         self.seen_dummy_steps = False
 
+        # The step metric keys of the last info dict's (ordered) keys, as (key, metric name) pairs: consecutive info
+        # dicts usually have the same keys, so their keys are scanned for the prefix only when they change
+        self._cached_info_keys: tuple = ()
+        self._cached_step_metric_keys: List[tuple] = []
+
     def aggregate_step(self, observations, actions, rewards, dones, infos, index_offset: int = 0):
         """
         This method will be called by the model after each call to `env.step()`.
@@ -83,29 +88,65 @@ class MetricAggregator:
             index_offset: Offset of the agent indices, for steps of different environments into the same aggregator.
         """
         for index, info in enumerate(infos):
-            agent_index = index_offset + index
+            self._aggregate_agent_step(
+                index_offset + index,
+                actions[index] if self.aggregate_distributions else None,
+                rewards[index],
+                dones[index],
+                info,
+            )
 
-            self.step_count += 1
-            if info.get("dummy_step", False):
-                self.dummy_step_count += 1
-                self.seen_dummy_steps = True
+    def aggregate_episode(self, actions, rewards, dones, infos: Dict[int, List[dict]], transition_count: int):
+        """
+        Aggregate a packed episode of a single environment (agent index 0), with exactly the result of calling
+        `aggregate_step` for each of its transitions in order, but without slicing every field per transition.
 
-            running_reward = self.running_episode_reward.get(agent_index, 0.0)
-            self.running_episode_reward[agent_index] = running_reward + rewards[index]
+        Args:
+            actions, rewards, dones: Arrays with one row per transition.
+            infos: The info list (of the single environment) by transition index; transitions without one have no
+                info.
+            transition_count: Number of transitions.
+        """
+        for transition_index in range(transition_count):
+            transition_infos = infos.get(transition_index)
+            self._aggregate_agent_step(
+                0,
+                actions[transition_index] if self.aggregate_distributions else None,
+                rewards[transition_index],
+                dones[transition_index],
+                transition_infos[0] if transition_infos else {},
+            )
 
-            if self.aggregate_distributions:
-                self.running_episode_actions.setdefault(agent_index, []).append(actions[index])
+    def _aggregate_agent_step(self, agent_index: int, action, reward, done, info: dict) -> None:
+        self.step_count += 1
+        if info.get("dummy_step", False):
+            self.dummy_step_count += 1
+            self.seen_dummy_steps = True
 
-            step_metrics = self.running_episode_step_metrics.setdefault(agent_index, {})
-            for key, value in info.items():
-                if key.startswith("step_metric_"):
-                    metric_name = key[len("step_metric_") :]
-                    values = step_metrics.get(metric_name)
-                    if values is None:
-                        values = step_metrics[metric_name] = []
-                    values.append(float(value))
-            if dones[index]:
-                self._finish_episode(agent_index, info)
+        running_reward = self.running_episode_reward.get(agent_index, 0.0)
+        self.running_episode_reward[agent_index] = running_reward + reward
+
+        if self.aggregate_distributions:
+            self.running_episode_actions.setdefault(agent_index, []).append(action)
+
+        step_metrics = self.running_episode_step_metrics.setdefault(agent_index, {})
+        for key, metric_name in self._get_step_metric_keys(info):
+            values = step_metrics.get(metric_name)
+            if values is None:
+                values = step_metrics[metric_name] = []
+            values.append(float(info[key]))
+        if done:
+            self._finish_episode(agent_index, info)
+
+    def _get_step_metric_keys(self, info: dict) -> List[tuple]:
+        """The (key, metric name) pairs of the info dict's step metrics, in the info dict's key order."""
+        keys = tuple(info)
+        if keys != self._cached_info_keys:
+            self._cached_info_keys = keys
+            self._cached_step_metric_keys = [
+                (key, key[len("step_metric_") :]) for key in keys if key.startswith("step_metric_")
+            ]
+        return self._cached_step_metric_keys
 
     def _finish_episode(self, agent_index: int, info: dict) -> None:
         running_episode_reward = self.running_episode_reward.pop(agent_index)
