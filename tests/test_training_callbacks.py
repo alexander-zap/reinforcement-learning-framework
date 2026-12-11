@@ -209,6 +209,56 @@ def test_logging_callback_process_episode_matches_step_wise_logging():
     assert connector.dicts_to_log == {"meta_level": {"meta_level": 4}}
 
 
+def test_logging_callback_process_episode_equals_on_step_for_changing_info_keys():
+    """Step metrics and meta infos that appear, disappear and change key order within and across episodes are
+    aggregated and logged per episode exactly as per step."""
+    episodes = [
+        {
+            0: [{"step_metric_a": 1.0, "meta_map": "desert"}],
+            1: [{"step_metric_a": 2.0, "step_metric_b": np.float32(5.0), "meta_map": "desert"}],
+            3: [{"step_metric_b": 7.0, "step_metric_a": 3.0, "meta_map": "forest", "episode_end_reason": "goal"}],
+        },
+        {
+            0: [{"step_metric_b": 1.5, "meta_cfg": 2}],
+            1: [{"step_metric_c": 4.0, "meta_cfg": 2, "meta_map": "desert", "episode_end_reason": "timeout"}],
+        },
+        {2: [{"step_metric_a": 9.0, "discard": True}]},
+    ]
+    rewards = [[1, -2, 3, 0.5], [2, 4], [1, 1, 1]]
+    actions = [[0, 1, 1, 2], [2, 0], [1, 1, 0]]
+
+    step_connector, episode_connector = RecordingConnector(), RecordingConnector()
+    step_callback = LoggingCallback(step_connector, logging_frequency=2, log_distributions=True)
+    episode_callback = LoggingCallback(episode_connector, logging_frequency=2, log_distributions=True)
+    timestep = 0
+    for infos, episode_rewards, episode_actions in zip(episodes, rewards, actions):
+        context = episode(episode_rewards, infos=infos, start_timestep=timestep)
+        context.batch.fields["actions"] = np.array(episode_actions, np.int64)
+        episode_callback.process_episode(context)
+        for index, (reward, action) in enumerate(zip(episode_rewards, episode_actions)):
+            timestep += 1
+            set_step(
+                step_callback,
+                [reward],
+                [index == len(episode_rewards) - 1],
+                infos=infos.get(index, [{}]),
+                actions=[action],
+                num_timesteps=timestep,
+            )
+
+    assert episode_connector.value_sequences_to_log == step_connector.value_sequences_to_log
+    assert list(episode_connector.value_sequences_to_log) == list(step_connector.value_sequences_to_log)
+    assert episode_connector.dicts_to_log == step_connector.dicts_to_log
+    assert {
+        name: [(values.tolist(), step) for values, step in sequence]
+        for name, sequence in episode_connector.histogram_sequences_to_log.items()
+    } == {
+        name: [(values.tolist(), step) for values, step in sequence]
+        for name, sequence in step_connector.histogram_sequences_to_log.items()
+    }
+    assert scalars(episode_connector, "Mean - b") == [(6, np.mean([5.0, 7.0, 1.5]))]
+
+
 def from_origin(context, worker_index, env_index=0):
     """The episode context of an episode played by the given worker and sub-environment."""
     return dataclasses.replace(context, worker_index=worker_index, env_index=env_index)
