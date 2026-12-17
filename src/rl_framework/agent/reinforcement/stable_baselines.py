@@ -33,6 +33,7 @@ from rl_framework.util import (
 from rl_framework.util.onnx_export import export_sb3_policy_as_onnx
 from rl_framework.util.pettingzoo_vector_env import pettingzoo_environments_to_vec_env
 from rl_framework.util.sb3_training_callbacks import create_saving_and_logging_callbacks
+from rl_framework.util.step_metric_summary import wrap_environment_with_step_metric_summary
 
 
 class StableBaselinesAgent(RLAgent):
@@ -141,34 +142,46 @@ class StableBaselinesAgent(RLAgent):
                 for env in training_environments
             ]
 
+        # Distributions need every step metric value; summaries only keep count/mean/std/min/max
+        summarize_step_metrics = not self.callback_parameters.get("callback_log_distributions", False)
+
         if isinstance(training_environments[0], pettingzoo.ParallelEnv):
             vectorized_environment = pettingzoo_environments_to_vec_env(training_environments)
+            if summarize_step_metrics:
+                vectorized_environment = wrap_environment_with_step_metric_summary(vectorized_environment)
 
-        elif isinstance(training_environments[0], gymnasium.Env):
-            training_environments = [Monitor(env) for env in training_environments]
-            environment_return_functions = [
-                partial(make_env, training_environments, env_index) for env_index in range(len(training_environments))
-            ]
+        elif isinstance(training_environments[0], (gymnasium.Env, VecEnv, tuple)):
+            if summarize_step_metrics:
+                training_environments = [
+                    wrap_environment_with_step_metric_summary(env) for env in training_environments
+                ]
 
-            # noinspection PyCallingNonCallable
-            vectorized_environment = self.to_vectorized_env(env_fns=environment_return_functions)
+            if isinstance(training_environments[0], gymnasium.Env):
+                training_environments = [Monitor(env) for env in training_environments]
+                environment_return_functions = [
+                    partial(make_env, training_environments, env_index)
+                    for env_index in range(len(training_environments))
+                ]
 
-        elif isinstance(training_environments[0], VecEnv):
-            assert len(training_environments) == 1
-            vectorized_environment = training_environments[0]
+                # noinspection PyCallingNonCallable
+                vectorized_environment = self.to_vectorized_env(env_fns=environment_return_functions)
 
-        # tuple = EnvironmentFactory in format (stub_environment, env_return_function)
-        elif isinstance(training_environments[0], tuple):
-            environment_return_functions = []
-            stub_environment = None
-            for stub_env, env_func in training_environments:
-                environment_return_functions.append(env_func)
-                stub_environment = stub_env
+            elif isinstance(training_environments[0], VecEnv):
+                assert len(training_environments) == 1
+                vectorized_environment = training_environments[0]
 
-            # noinspection PyCallingNonCallable
-            vectorized_environment = self.to_vectorized_env(
-                env_fns=environment_return_functions, stub_env=stub_environment
-            )
+            # tuple = EnvironmentFactory in format (stub_environment, env_return_function)
+            else:
+                environment_return_functions = []
+                stub_environment = None
+                for stub_env, env_func in training_environments:
+                    environment_return_functions.append(env_func)
+                    stub_environment = stub_env
+
+                # noinspection PyCallingNonCallable
+                vectorized_environment = self.to_vectorized_env(
+                    env_fns=environment_return_functions, stub_env=stub_environment
+                )
 
         else:
             raise TypeError(f"Environment type {type(training_environments[0])} not supported!")

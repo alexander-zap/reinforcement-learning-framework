@@ -4,6 +4,20 @@ from typing import Any, Dict, List
 
 import numpy as np
 
+# Info key prefix of a step metric: "step_metric_<name>" (see MetricAggregator)
+STEP_METRIC_INFO_PREFIX = "step_metric_"
+# Info key of an episode's last step with the summaries of the episode's step metrics, by metric name, which replace
+#   the step metrics of all its steps (see `rl_framework.util.step_metric_summary`)
+STEP_METRIC_SUMMARY_INFO_KEY = "episode_step_metric_summaries"
+
+
+def summarize_values(values: List[float]) -> tuple:
+    """Summary of a batch of values, as merged by `RunningStatistics.merge_summary`.
+    Returns: (count, mean, sum of squared deviations from the mean, minimum, maximum)."""
+    values = np.asarray(values, dtype=float)
+    mean = values.mean()
+    return values.size, float(mean), float(((values - mean) ** 2).sum()), float(values.min()), float(values.max())
+
 
 class RunningStatistics:
     """Count, mean, (population) standard deviation, minimum and maximum of values merged in batches, without storing
@@ -17,16 +31,20 @@ class RunningStatistics:
         self.max = -math.inf
 
     def merge(self, values: List[float]) -> None:
-        values = np.asarray(values, dtype=float)
-        batch_mean = values.mean()
-        delta = batch_mean - self.mean
-        count = self.count + values.size
-        squared_deviations = ((values - batch_mean) ** 2).sum()
-        self.sum_squared_deviations += squared_deviations + delta**2 * self.count * values.size / count
-        self.mean += delta * values.size / count
-        self.count = count
-        self.min = float(np.minimum(self.min, values.min()))
-        self.max = float(np.maximum(self.max, values.max()))
+        self.merge_summary(*summarize_values(values))
+
+    def merge_summary(
+        self, count: int, mean: float, sum_squared_deviations: float, minimum: float, maximum: float
+    ) -> None:
+        """Merge a batch of values given by its summary (see `summarize_values`): the same result as merging the
+        values."""
+        delta = mean - self.mean
+        total_count = self.count + count
+        self.sum_squared_deviations += sum_squared_deviations + delta**2 * self.count * count / total_count
+        self.mean += delta * count / total_count
+        self.count = total_count
+        self.min = float(np.minimum(self.min, minimum))
+        self.max = float(np.maximum(self.max, maximum))
 
     @property
     def std(self) -> float:
@@ -39,7 +57,8 @@ class MetricAggregator:
         (observations, actions, rewards, terminations, truncations, infos):
         - histogram of performed actions
         - episode rewards
-        - mean of any tracked metric (provided as "step_metric_<name>" in the info dict at each step)
+        - mean of any tracked metric (provided as "step_metric_<name>" in the info dict at each step, or as one
+          summary per episode in the info dict of its last step, see `rl_framework.util.step_metric_summary`)
         - reason of episode end (provided as "episode_end_reason" in the info dict on terminated step)
         - share of dummy steps among all steps (provided as "dummy_step" in the info dict, e.g., the steps of PettingZoo
           agents which left before the others), once a dummy step occurred
@@ -144,7 +163,7 @@ class MetricAggregator:
         if keys != self._cached_info_keys:
             self._cached_info_keys = keys
             self._cached_step_metric_keys = [
-                (key, key[len("step_metric_") :]) for key in keys if key.startswith("step_metric_")
+                (key, key[len(STEP_METRIC_INFO_PREFIX) :]) for key in keys if key.startswith(STEP_METRIC_INFO_PREFIX)
             ]
         return self._cached_step_metric_keys
 
@@ -156,12 +175,22 @@ class MetricAggregator:
             return
 
         self.episode_rewards.append(running_episode_reward)
+
+        # STEP METRICS
+        summaries = info.get(STEP_METRIC_SUMMARY_INFO_KEY, {})
+        if both := step_metrics.keys() & summaries.keys():
+            raise ValueError(f"Step metrics reported both per step and as episode summary: {sorted(both)}")
+        for metric_name, summary in summaries.items():
+            if metric_name not in self.step_metric_statistics:
+                self.step_metric_statistics[metric_name] = RunningStatistics()
+            self.step_metric_statistics[metric_name].merge_summary(*summary)
         for metric_name, values in step_metrics.items():
             if metric_name not in self.step_metric_statistics:
                 self.step_metric_statistics[metric_name] = RunningStatistics()
             self.step_metric_statistics[metric_name].merge(values)
             if self.aggregate_distributions:
                 self.distribution_step_metric_values.setdefault(metric_name, []).extend(values)
+
         if self.aggregate_distributions:
             self.distribution_actions.extend(actions)
         if (end_reason := info.get("episode_end_reason", None)) is not None:
