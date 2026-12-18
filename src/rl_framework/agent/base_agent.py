@@ -18,6 +18,7 @@ from rl_framework.util import (
     FeaturesExtractor,
     MetricAggregator,
     wrap_environment_with_features_extractor_preprocessor,
+    wrap_environment_with_step_metric_summary,
 )
 
 
@@ -103,6 +104,13 @@ class Agent(ABC):
                 wrap_environment_with_features_extractor_preprocessor(evaluation_environment, self.features_extractor)
                 for evaluation_environment in evaluation_environments
             ]
+
+        if not isinstance(evaluation_environments[0], pettingzoo.ParallelEnv):
+            evaluation_environments = [
+                wrap_environment_with_step_metric_summary(evaluation_environment)
+                for evaluation_environment in evaluation_environments
+            ]
+
         # tuple = EnvironmentFactory: its environments are created (and closed) by the evaluation
         environments_from_factories = isinstance(evaluation_environments[0], tuple)
 
